@@ -1,0 +1,381 @@
+#include <Wire.h> 
+#include <LiquidCrystal_I2C.h>
+#include <Keypad.h>
+#include <ESP32Servo.h> 
+#include <WiFi.h>              
+#include <PubSubClient.h>
+#include <DHT.h>
+
+/* ================== HARDWARE ================== */
+const int gas = 34;
+const int buzzer = 19;
+const int relay = 23;
+
+// DHT11 Configuration
+#define DHTPIN 17
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+LiquidCrystal_I2C lcd(0x27, 16, 2); 
+
+// Servo Configuration (180 degrees)
+const int SERVO_PIN = 18;
+Servo doorLockServo;
+
+bool mqttBuzzerState = false;
+  
+/* ================== KEYPAD ================== */
+const byte ROWS = 4; 
+const byte COLS = 4; 
+char keys[ROWS][COLS] = {
+  {'1','2','3','A'},
+  {'4','5','6','B'},
+  {'7','8','9','C'},
+  {'*','0','#','D'} 
+};
+
+byte rowPins[ROWS] = {13, 12, 14, 27}; 
+byte colPins[COLS] = {26, 25, 33, 32};  
+
+Keypad customKeypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
+
+/* ================== WIFI ================== */
+const char* ssid = "Network";
+const char* password = "Network Password";
+
+/* ================== MQTT ================== */
+const char* mqtt_server = "broker.emqx.io";
+const int mqtt_port = 1883;
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+/* ================== WIFI + MQTT ================== */
+void setupWiFi() {
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected");
+}
+
+void reconnectMQTT() {
+  while (!client.connected()) {
+    Serial.print("Connecting MQTT...");
+    if (client.connect("ESP32_DOORLOCK")) {
+      Serial.println("OK");
+      client.subscribe("220010120doorlock/cmd/buzzer");
+      client.subscribe("220010120doorlock/cmd/servo");
+      client.subscribe("220010120doorlock/cmd/lamp");
+    } else {
+      delay(2000);
+    }
+  }
+}
+
+/* ================== LOCK STATE ================== */
+enum LockState {
+    LOCKED,
+    UNLOCKED,
+    CHANGING_PIN,
+    LOCKOUT
+};
+LockState currentState = LOCKED;
+
+String currentPin = "1234"; 
+String inputPin = "";
+
+const int MAX_PIN_LENGTH = 8;
+const int MAX_ATTEMPTS = 3;
+int failedAttempts = 0;
+
+const long UNLOCK_DURATION_MS = 5000;
+const long LOCKOUT_DURATION_MS = 10000; 
+unsigned long unlockTime = 0;
+unsigned long lockoutStartTime = 0;
+
+/* ================== MQTT TIMING ================== */
+unsigned long lastGasPublish = 0;
+const long GAS_INTERVAL = 2000;
+
+// DHT Timing
+unsigned long lastDHTPublish = 0;
+const long DHT_INTERVAL = 3000;
+
+/* ================== LCD ================== */
+void updateLockDisplay() {
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("Smart Door Lock");
+    lcd.setCursor(0, 1);
+    lcd.print("Enter PIN: ");
+    if (failedAttempts > 0) {
+        lcd.setCursor(14, 0);
+        lcd.print(MAX_ATTEMPTS - failedAttempts);
+    }
+}
+
+/* ================== SERVO  ================== */
+
+void fullOpen() {
+  doorLockServo.attach(SERVO_PIN);
+  doorLockServo.write(0);
+}
+
+void fullClose() {
+  doorLockServo.attach(SERVO_PIN);
+  doorLockServo.write(90);
+}
+
+void lockDoor() {
+    fullClose();
+    currentState = LOCKED;
+    inputPin = "";
+    updateLockDisplay();
+}
+
+void unlockDoor() {
+    fullOpen();
+    currentState = UNLOCKED;
+    failedAttempts = 0;
+    inputPin = "";
+    unlockTime = millis();
+    lcd.clear();
+    lcd.print("ACCESS GRANTED");
+    Serial.print("Pintu Terbuka");
+}
+
+void handleAccessDenied() {
+    failedAttempts++;
+    inputPin = "";
+    
+    if (failedAttempts >= MAX_ATTEMPTS) {
+        currentState = LOCKOUT;
+        lockoutStartTime = millis();
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("ACCESS DENIED!");
+        lcd.setCursor(0, 1);
+    } else {
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("INCORRECT PIN!");
+        lcd.setCursor(0, 1);
+        lcd.print("Tries left: ");
+        lcd.print(MAX_ATTEMPTS - failedAttempts);
+        delay(1500); 
+        updateLockDisplay();
+    }
+}
+
+void handlePinEntry(char key) {
+    if (inputPin.length() < MAX_PIN_LENGTH) {
+        inputPin += key;
+        lcd.setCursor(11 + inputPin.length() - 1, 1);
+        lcd.print('*'); 
+    }
+}
+
+/* ================== MQTT CALLBACK ================== */
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg;
+  for (int i = 0; i < length; i++) msg += (char)payload[i];
+
+  Serial.println("MQTT RX: " + String(topic) + " => " + msg);
+
+  if (String(topic) == "220010120doorlock/cmd/buzzer") {
+  if (msg == "ON") {
+    mqttBuzzerState = true;
+  } else {
+    mqttBuzzerState = false;
+  }
+}
+
+  if (String(topic) == "220010120doorlock/cmd/servo") {
+    if (msg == "UNLOCK") unlockDoor();
+    if (msg == "LOCK") lockDoor();
+  }
+
+  if (String(topic) == "220010120doorlock/cmd/lamp"){
+    digitalWrite(relay, msg == "ON" ? LOW : HIGH);
+  }
+}
+
+/* ================== SETUP ================== */
+void setup() {
+    Serial.begin(115200);    
+    Wire.begin(21, 22); 
+    
+    // Initialize LCD
+    lcd.init();
+    lcd.backlight();
+    updateLockDisplay();
+    
+    // Initialize DHT11
+    dht.begin();
+    
+    // Initialize hardware
+    pinMode(buzzer, OUTPUT);
+    pinMode(relay, OUTPUT);
+    digitalWrite(relay, HIGH);
+    
+    // Initialize servo to locked position
+    lockDoor();
+    
+    // Initialize WiFi and MQTT
+    setupWiFi();
+    client.setServer(mqtt_server, 1883);
+    client.setCallback(mqttCallback);
+
+    Serial.print("Current PIN: ");
+    Serial.println(currentPin);
+
+    Serial.println("System Ready");
+}
+
+/* ================== LOOP ================== */
+void loop() {
+    if (!client.connected()) reconnectMQTT();
+    client.loop();
+
+    unsigned long now = millis();
+    char key = customKeypad.getKey();
+
+    /* ===== GAS SENSOR ===== */
+    int gasValue = analogRead(gas);
+    bool gasAlert = (gasValue > 2000);
+    
+    if (gasAlert || mqttBuzzerState) {
+      digitalWrite(buzzer, HIGH);
+    } else {
+      digitalWrite(buzzer, LOW);
+    }
+
+    if (now - lastGasPublish > GAS_INTERVAL) {
+      lastGasPublish = now;
+      client.publish(
+        "220010120doorlock/gas",
+        gasValue > 2000 ? "ALERT" : "NORMAL"
+      );
+    }
+
+    /* ===== DHT11 SENSOR ===== */
+    if (now - lastDHTPublish > DHT_INTERVAL) {
+      lastDHTPublish = now;
+      
+      // Read temperature and humidity
+      float temperature = dht.readTemperature();
+      float humidity = dht.readHumidity();
+      
+      // Check if any reads failed
+      if (!isnan(temperature) && !isnan(humidity)) {
+        // Publish temperature
+        char tempStr[8];
+        dtostrf(temperature, 4, 1, tempStr);
+        client.publish("220010120doorlock/temperature", tempStr);
+        
+        // Publish humidity
+        char humStr[8];
+        dtostrf(humidity, 4, 1, humStr);
+        client.publish("220010120doorlock/humidity", humStr);
+        
+        Serial.print("Temperature: ");
+        Serial.print(temperature);
+        Serial.print("°C, Humidity: ");
+        Serial.print(humidity);
+        Serial.println("%");
+      } else {
+        Serial.println("Failed to read from DHT sensor!");
+      }
+    }
+
+    /* ===== KEYPAD, LCD, DOOR ===== */
+    if (currentState == UNLOCKED && now - unlockTime >= UNLOCK_DURATION_MS) {
+        Serial.println("Unlock duration expired. Locking door.");
+        lockDoor();
+        return; 
+    }
+
+    if (currentState == LOCKOUT) {
+        long timeRemaining = (lockoutStartTime + LOCKOUT_DURATION_MS) - now;
+        
+        if (timeRemaining <= 0) {
+            Serial.println("Lockout finished. Resetting attempts.");
+            failedAttempts = 0;
+            currentState = LOCKED;
+            inputPin = "";
+            updateLockDisplay();
+        } else {
+            int seconds = timeRemaining / 1000 + 1; 
+            lcd.setCursor(0, 1);
+            lcd.print("Wait: ");
+            lcd.print(seconds);
+            lcd.print("s       ");
+        }
+        return;
+    }
+
+    if (key == NO_KEY) { 
+        return;
+    }
+    
+    Serial.print("Key Pressed: ");
+    Serial.println(key);
+    
+    if (currentState == LOCKED) {
+      if (key >= '0' && key <= '9') {
+        handlePinEntry(key);
+      } else if (key == '*') {
+          if (inputPin == currentPin) 
+            unlockDoor();
+          else handleAccessDenied();
+      } else if (key == '#') {
+          currentState = CHANGING_PIN;
+          inputPin = "";
+          lcd.clear();
+          lcd.setCursor(0, 0);
+          lcd.print("CHANGE PIN MODE");
+          lcd.setCursor(0, 1);
+          lcd.print("New PIN (4-8): ");
+      }
+    } else if (currentState == CHANGING_PIN) {
+      if (key >= '0' && key <= '9') {
+        if (inputPin.length() < MAX_PIN_LENGTH) {
+          inputPin += key;
+          lcd.setCursor(15 + inputPin.length() - 1, 1);
+          lcd.print('*');
+        }
+      } else if (key == '*') {
+        if (inputPin.length() >= 4 && inputPin.length() <= MAX_PIN_LENGTH) {
+          currentPin = inputPin;
+          lcd.clear();
+          lcd.setCursor(0, 0);
+          lcd.print("PIN CHANGED!");
+          lcd.setCursor(0, 1);
+          lcd.print("PIN: " + currentPin);
+          delay(2000);
+          currentState = LOCKED;
+          inputPin = "";
+          updateLockDisplay();
+        } else {
+          inputPin = "";
+          lcd.clear();
+          lcd.setCursor(0, 0);
+          lcd.print("PIN MUST BE 4-8!");
+          delay(1500);
+          lcd.clear();
+          lcd.setCursor(0, 0);
+          lcd.print("CHANGE PIN MODE");
+          lcd.setCursor(0, 1);
+          lcd.print("New PIN (4-8): ");
+        }
+      } else if (key == '#') {
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("Change Cancelled");
+        delay(1500);
+        lockDoor();
+      }
+    }
+}

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Smarthome Dashboard</title>
+    <link rel="stylesheet" href="./static/style.css" />
+  </head>
+  <body>
+    <!-- Main Landing Page -->
+    <nav class="navbar">
+      <div class="nav-container">
+        <div class="logo">IOT_Dashboard</div>
+      </div>
+    </nav>
+    
+    <section class="data-dashboard">
+      <div class="container">
+        <h2>Smarthome Dashboard</h2>
+        
+        <div class="connection-status" id="connection-status">
+          <span class="status-indicator" id="connection-indicator"></span>
+          <span class="status-text" id="connection-text">Connecting to MQTT...</span>
+        </div>
+        
+        <div class="dashboard-grid">
+          <div class="dashboard-card">
+            <div class="card-content">
+              <h3>Door Control</h3>
+              <p>Lock/Unlock the smart door</p>
+              <div class="device-status" id="door-status">
+                <span class="status-indicator" id="door-indicator"></span>
+                <span class="status-text">LOCKED</span>
+              </div>
+            </div>
+            <div class="card-control">
+              <label class="switch">
+                <input type="checkbox" class="toggle-switch" id="door-control">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          
+          <div class="dashboard-card">
+            <div class="card-content">
+              <h3>Buzzer Control</h3>
+              <p>Activate/Deactivate alarm buzzer</p>
+              <div class="device-status" id="buzzer-status">
+                <span class="status-indicator" id="buzzer-indicator"></span>
+                <span class="status-text">OFF</span>
+              </div>
+            </div>
+            <div class="card-control">
+              <label class="switch">
+                <input type="checkbox" class="toggle-switch" id="buzzer-control">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+          
+          <div class="dashboard-card">
+            <div class="card-content">
+              <h3>Lamp Control</h3>
+              <p>Turn On/Off lamp</p>
+              <div class="device-status" id="lamp-status">
+                <span class="status-indicator" id="lamp-indicator"></span>
+                <span class="status-text">OFF</span>
+              </div>
+            </div>
+            <div class="card-control">
+              <label class="switch">
+                <input type="checkbox" class="toggle-switch" id="lamp-control">
+                <span class="slider"></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- PANEL GRAFIK -->
+        <div class="panel panel-info">
+          <div class="panel-heading">
+            <strong>Grafik Gas</strong>
+            <div class="gas-status-container">
+              <span>Status: </span>
+              <span id="gas-status">NORMAL</span>
+            </div>
+          </div>
+          <div class="panel-body">
+            <canvas id="chart-suhu"></canvas>
+          </div>
+        </div>
+        
+        <!-- PANEL GRAFIK DHT11 -->
+        <div class="panel panel-info">
+          <div class="panel-heading">
+            <strong>Grafik Suhu & Kelembaban</strong>
+            <div class="dht-status-container">
+              <span>Suhu: </span>
+              <span id="temperature-value">--°C</span>
+              <span style="margin-left: 20px;">Kelembaban: </span>
+              <span id="humidity-value">--%</span>
+            </div>
+          </div>
+          <div class="panel-body">
+            <canvas id="chart-dht"></canvas>
+          </div>
+        </div>
+        
+      </div>
+    </section>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/showdown/2.1.0/showdown.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.js"></script>
+    <script src="https://cdn-script.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+    <script src="./iot/config.js"></script>
+    <script src="./iot/websocket.js"></script>
+    <script src="./static/script.js"></script>
+    <script>
+      console.log("Inline script - HTML loaded successfully!");
+      // Test if initializeIoTControls exists
+      if (typeof initializeIoTControls === 'function') {
+        console.log("initializeIoTControls function found!");
+      } else {
+        console.error("initializeIoTControls function NOT found!");
+      }
+    </script>
+  </body>
+</html>
